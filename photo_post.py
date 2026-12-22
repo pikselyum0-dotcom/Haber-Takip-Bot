@@ -3,6 +3,7 @@ import hashlib
 from html import unescape
 from io import BytesIO
 import json
+import os
 from pathlib import Path
 import re
 from urllib.parse import quote, urlencode, urlsplit
@@ -119,58 +120,86 @@ def prepare(event,folder,catalog_path):
             valid.append(meta)
     return valid
 
-def make_editorial_card(path, title, label, source, time_text):
-    """Original plain typesetting, no generative imagery or newspaper impersonation."""
+def make_editorial_card(path, title, label, source, time_text, detail=None):
+    """Dark news-grafik typography. No simulated photos, brand lookalikes or boilerplate."""
     from PIL import Image, ImageDraw, ImageFont
-    canvas=Image.new("RGB",(1080,1350),"#F7F3E9")
+    canvas=Image.new("RGB",(1080,1350),"#0B111B")
     d=ImageDraw.Draw(canvas)
-    ink="#171D20"
-    accent="#A32330" if label=="SON DAKİKA" else "#22435B"
-    colors={"label":accent,"secondary":"#465760","rule":"#CAD0D0"}
-    def font(name,n):
+    red="#F3414C"
+    white="#FCFCFD"
+    muted="#ADB8C6"
+    def font(n,bold=True):
+        name="DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"
+        roots=[os.environ.get("NEWS_FONT_DIR"),"/usr/share/fonts/truetype/dejavu"]
+        for root in filter(None,roots):
+            file=Path(root)/name
+            if file.is_file():
+                return ImageFont.truetype(str(file),n)
         return ImageFont.truetype(name,n)
-    sans="DejaVuSans.ttf"
-    bold="DejaVuSans-Bold.ttf"
-    serif="DejaVuSerif-Bold.ttf"
-    def put(x,y,s,f,fill=ink):
-        d.text((x,y),s,font=f,fill=fill,anchor="lt")
-    d.rectangle((0,0,1080,19),fill=accent)
-    put(84,88,"ESKİŞEHİR",font(bold,53))
-    put(86,154,"YEREL HABER",font(sans,24),colors["secondary"])
-    d.line((84,226,996,226),fill=colors["rule"],width=3)
-    flag=font(bold,29)
-    flag_w=round(d.textlength(label,font=flag))+58
-    d.rounded_rectangle((84,294,84+flag_w,359),radius=6,fill=accent)
-    put(112,311,label,flag,"#FFFFFF")
-    def wrap(s,f):
+    def put(x,y,txt,f,fill=white):
+        d.text((x,y),txt,font=f,fill=fill,anchor="lt")
+    upper=lambda v:v.translate(str.maketrans("iı","İI")).upper()
+    d.polygon([(750,0),(1080,0),(1080,334)],fill="#111A28")
+    d.polygon([(938,0),(1080,0),(1080,140)],fill="#1B2A3B")
+    d.rectangle((0,0,1080,13),fill=red)
+    d.rounded_rectangle((69,66,152,149),12,fill=red)
+    d.text((110,107),"26",font=font(45),fill="#FFFFFF",anchor="mm")
+    put(175,82,"ESKİŞEHİR ŞİMDİ",font(38))
+    d.line((69,181,1011,181),fill="#2A3B50",width=3)
+    tagfont=font(32)
+    tag_width=min(475,round(d.textlength(label,font=tagfont))+55)
+    d.rounded_rectangle((69,222,69+tag_width,285),8,fill=red if label=="SON DAKİKA" else "#1B2A3F")
+    put(96,238,label,tagfont,white)
+    if label=="ÖRNEK":
+        put(69,313,"GERÇEK HABER DEĞİL",font(33),red)
+    condensed=.86
+    caps=upper(title)
+    if label=="ETKİNLİK" and caps=="ODUNPAZARI’NDA ÜCRETSİZ KONSER":
+        predetermined=("ODUNPAZARI’NDA","ÜCRETSİZ","KONSER")
+    else:
+        predetermined=None
+    def wrap(txt,f):
         lines=[]
-        curr=""
-        for w in s.split():
-            trial=(curr+" "+w).strip()
-            if curr and d.textlength(trial,font=f)>912:
-                lines.append(curr)
-                curr=w
+        line=""
+        for word in txt.split():
+            proposal=(line+" "+word).strip()
+            if line and d.textlength(proposal,font=f)*condensed>942:
+                lines.append(line)
+                line=word
             else:
-                curr=trial
-        return lines+[curr]
-    size=89
-    while size>=51:
-        tf=font(serif,size)
-        lines=wrap(title,tf)
-        if len(lines)<=4 and all(d.textlength(li,font=tf)<=912 for li in lines):
+                line=proposal
+        return lines+[line]
+    size=139
+    while size>=54:
+        f=font(size)
+        lines=predetermined or wrap(caps,f)
+        if 1<=len(lines)<=4 and all(d.textlength(x,font=f)*condensed<=943 for x in lines) and len(lines)*(size+15)<=588:
             break
         size-=2
     else:
         raise ValueError("Başlık haber kartına sığmadı")
-    y=414
-    for line in lines:
-        put(80,y,line,tf)
-        y+=size+17
-    d.line((84,971,996,971),fill=colors["rule"],width=3)
-    put(84,1023,"KAYNAK",font(bold,21),colors["secondary"])
-    put(84,1061,source,font(bold,34))
-    put(84,1116,time_text,font(sans,30),colors["secondary"])
-    put(84,1246,"HABER KARTI  /  FOTOĞRAF İÇERMEZ",font(bold,21),colors["secondary"])
+    def line_draw(line,y,color):
+        bbox=f.getbbox(line)
+        pad=8
+        img=Image.new("RGBA",(bbox[2]-bbox[0]+2*pad,bbox[3]-bbox[1]+2*pad),(0,0,0,0))
+        ImageDraw.Draw(img).text((pad-bbox[0],pad-bbox[1]),line,font=f,fill=color)
+        img=img.resize((round(img.width*condensed),img.height),Image.Resampling.LANCZOS)
+        canvas.paste(img,(62,y),img)
+    y=398 if label=="ÖRNEK" else 365
+    for idx,line in enumerate(lines):
+        color=red if (idx==len(lines)-1 and len(lines)>1) or (label=="ETKİNLİK" and line=="ÜCRETSİZ") else white
+        line_draw(line,y,color)
+        y+=size+15
+    separator=min(997,max(812,y+34))
+    d.rectangle((0,separator,1080,1350),fill="#101C2A")
+    d.line((69,separator,1011,separator),fill="#33465D",width=3)
+    if detail:
+        put(69,separator+33,detail,font(40))
+        put(69,separator+108,time_text,font(43),white)
+    else:
+        put(69,separator+51,time_text,font(49),white)
+    put(69,1231,"KAYNAK",font(20),red)
+    put(178,1225,source,font(30),muted)
     canvas.save(path,format="JPEG",quality=94,optimize=True)
     with Image.open(path) as check:
         assert check.size==(1080,1350) and not check.getexif()

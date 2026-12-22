@@ -97,5 +97,25 @@ class BotTest(TestCase):
                     self.assertFalse(im.getexif())
                     im.verify()
 
+    def test_odunpazari_explicit_event_only(self):
+        raw=('<div class="main-txt col-md-12"><br><small>15 Aralık 2026 Salı</small><div class="engCev"><p>'
+             'Ege türküleri. 23 Aralık Çarşamba günü saat 20.00’de Hasan Polatkan Kültür Merkezi’nde '
+             'düzenlenecek konser ücretsiz olarak gerçekleştirilecek.</p></div></div>').encode()
+        path="/guncel/haberler/genel-haberler/odunpazari-nda-ege-turkuleri-yankilanacak"
+        url=bot.OD_ORIGIN+path
+        a=bot.od_event(raw,url,NOW)
+        self.assertIsNotNone(a)
+        self.assertEqual(a["id"],"8e0c2eb9a642cb9695963fb7")
+        self.assertEqual(a["timestamp"],"2026-12-23T20:00:00+03:00")
+        self.assertEqual(bot.editorial_label(a,NOW),"ETKİNLİK")
+        self.assertIn("Hasan Polatkan",bot.script(a)[0])
+        self.assertIsNone(bot.od_event(raw.replace("ücretsiz".encode(),"ücretli".encode()),url,NOW))
+        self.assertIsNone(bot.od_event(raw.replace("Çarşamba".encode(),"Perşembe".encode()),url,NOW))
+        self.assertIsNone(bot.od_event(raw.replace(b"</p>",b" Etkinlik iptal edildi.</p>"),url,NOW))
+        self.assertIsNone(bot.od_event(raw,url,NOW+timedelta(days=2)))
+        self.assertIsNone(bot.od_event(raw,"https://unverified.example"+path,NOW))
+        listing=f'<a href="{path}" class="news-list-image"></a><a href="https://example.net/a" class="news-list-image"></a>'.encode()
+        self.assertEqual(bot.od_event_paths(listing),[path])
+
 if __name__=="__main__":
     main()

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Conservative, deterministic local news editorial pipeline."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import datetime as dt
 from email.utils import parsedate_to_datetime
 import hashlib
@@ -19,6 +20,11 @@ BASE = Path(__file__).resolve().parent
 TZ = ZoneInfo("Europe/Istanbul")
 ESTRAM = "https://estram.com.tr/"
 ESKI = "https://www.eskisehir-eski.gov.tr/basin/su-kesintileri"
+VALILIK = "https://www.eskisehir.gov.tr/duyurular"
+OD_ORIGIN = "https://www.odunpazari.bel.tr"
+OD_INDEXES = (OD_ORIGIN+"/guncel/haberler", OD_ORIGIN+"/guncel/duyurular")
+VENUES = ("Hasan Polatkan Kültür Merkezi", "Yunus Emre Kültür ve Sanat Merkezi")
+WEEKDAYS = ("pazartesi","salı","çarşamba","perşembe","cuma","cumartesi","pazar")
 DISTRICTS = "Alpu Beylikova Çifteler Günyüzü Han İnönü Mahmudiye Mihalgazi Mihalıççık Odunpazarı Sarıcakaya Seyitgazi Sivrihisar Tepebaşı".split()
 LIMIT = 5
 MAX_AGE = dt.timedelta(hours=36)
@@ -184,6 +190,110 @@ def estram_items(raw, now):
                     "sources":[{"name":"ESTRAM","url":ESTRAM}]}
     return list(events.values())
 
+class ListingAnchors(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.links=[]
+    def handle_starttag(self,tag,attrs):
+        if tag=="a":
+            self.links.append(dict(attrs))
+
+def od_event_paths(raw):
+    anchors=ListingAnchors()
+    anchors.feed(raw.decode("utf-8","strict"))
+    found={}
+    for a in anchors.links:
+        href=a.get("href","")
+        if "news-list-image" not in a.get("class","").split():
+            continue
+        if re.fullmatch(r"/guncel/(?:haberler/genel-haberler|duyurular)/[a-z0-9-]{4,160}",href) and any(hint in href for hint in ("konser","turku","koro","senfoni")):
+            found[href]=True
+    return list(found)
+
+def valilik_candidates(raw):
+    anchors=ListingAnchors()
+    anchors.feed(raw.decode("utf-8","strict"))
+    return len({a.get("href","") for a in anchors.links
+                if re.fullmatch(r"/[a-z0-9-]{10,120}",a.get("href","")) and any(x in a["href"] for x in ("duyuru","ilan","aciklama","tedbir"))})
+
+def od_event(raw,url,now):
+    if not re.fullmatch(re.escape(OD_ORIGIN)+r"/guncel/(?:haberler/genel-haberler|duyurular)/[a-z0-9-]{4,160}",url):
+        return None
+    doc=raw.decode("utf-8","strict")
+    segment=re.search(r'<div class="[^"]*\bmain-txt\b[^"]*"[^>]*>\s*<br\s*/?>\s*<small>(.*?)</small>\s*<div class="engCev"[^>]*>(.*?)</div>',doc,re.S)
+    if not segment:
+        return None
+    months=[fold(x) for x in MONTHS]
+    published=re.fullmatch(r"(\d{1,2}) ("+"|".join(months)+r") (\d{4})(?: ([a-zçğıöşü]+))?",fold(clean(segment[1])))
+    if not published:
+        return None
+    try:
+        posted=dt.date(int(published[3]),months.index(published[2])+1,int(published[1]))
+    except ValueError:
+        return None
+    if not 0<=(now.date()-posted).days<=14 or (published[4] and published[4]!=WEEKDAYS[posted.weekday()]):
+        return None
+    body=fold(clean(segment[2])).replace("’","'")
+    if re.search(r"iptal|ertelen|ücretsiz değil|ücretsiz olmay|sonraki bir tarihe",body):
+        return None
+    dates="|".join(months)
+    days="|".join(WEEKDAYS)
+    valid={}
+    for venue in VENUES:
+        pattern=(rf"(?<![\w.])(\d{{1,2}}) ({dates})(?: (\d{{4}}))? ({days}) günü saat (\d{{1,2}})[.:](\d{{2}})"
+                 rf"'(?:de|da|te|ta) {re.escape(fold(venue))}'(?:nde|nda) düzenlenecek konser ücretsiz olarak gerçekleştirilecek\b")
+        for m in re.finditer(pattern,body):
+            for year in [int(m[3])] if m[3] else [posted.year,posted.year+1]:
+                try:
+                    stamp=dt.datetime(year,months.index(m[2])+1,int(m[1]),int(m[5]),int(m[6]),tzinfo=TZ)
+                except ValueError:
+                    continue
+                if WEEKDAYS[stamp.weekday()]==m[4] and posted<=stamp.date() and dt.timedelta(0)<stamp-now<=dt.timedelta(days=3):
+                    valid[(stamp,venue)]=True
+    if len(valid)!=1:
+        return None
+    stamp,venue=next(iter(valid))
+    category="ege" if "ege türküleri" in body else "konser"
+    headline="Odunpazarı’nda ücretsiz konser"
+    key=hashlib.sha256(f"od-concert|{stamp.isoformat()}|{venue}".encode()).hexdigest()[:24]
+    return {"id":key,"timestamp":stamp.isoformat(),"category":"concert","status":"planned","theme":category,
+            "venue":venue,"headline":headline,"sources":[{"name":"Odunpazarı Belediyesi","url":url}]}
+
+def fetch_result(url):
+    try:
+        return fetch(url),None
+    except Exception as e:
+        return None,type(e).__name__
+
+def check_odunpazari(now):
+    coverage={}
+    paths=[]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        for url,(raw,reason) in zip(OD_INDEXES,pool.map(fetch_result,OD_INDEXES)):
+            name="Odunpazarı Belediyesi "+("haberler" if url.endswith("haberler") else "duyurular")
+            if raw:
+                try:
+                    candidates=od_event_paths(raw)
+                except (UnicodeError,ValueError):
+                    coverage[name]={"durum":"ayrıştırılamadı"}
+                    continue
+                paths.extend(candidates)
+                coverage[name]={"durum":"ok","konser_adayı":len(candidates)}
+            else:
+                coverage[name]={"durum":"erişilemedi","neden":reason}
+    urls=[OD_ORIGIN+p for p in list(dict.fromkeys(paths))[:4]]
+    found={}
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for url,(raw,reason) in zip(urls,pool.map(fetch_result,urls)):
+            if raw:
+                try:
+                    event=od_event(raw,url,now)
+                except (UnicodeError,ValueError):
+                    continue
+                if event:
+                    found[event["id"]]=event
+    return list(found.values()),coverage
+
 def load_state(path):
     if not path.exists():
         return {"days":{},"events":{}}
@@ -205,7 +315,7 @@ def select(args, now):
     for src in feeds:
         try:
             count = len(rss_source(src,fetch(src["url"]),now))
-            coverage[src["name"]] = {"durum":"ok", "güncel_aday":count,"video":"yapısal doğrulama yok; üretime alınmadı"}
+            coverage[src["name"]] = {"durum":"ok", "güncel_aday":count,"taslak":"yapısal doğrulama yok; üretime alınmadı"}
         except Exception as e:
             coverage[src["name"]] = {"durum":"erişilemedi", "neden":type(e).__name__}
     try:
@@ -222,6 +332,20 @@ def select(args, now):
         events.extend(transport)
     except Exception as e:
         coverage["ESTRAM"]={"durum":"erişilemedi","neden":type(e).__name__}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        val_future=pool.submit(fetch_result,VALILIK)
+        od_future=pool.submit(check_odunpazari,now)
+        raw,reason=val_future.result()
+        if raw:
+            try:
+                coverage["Eskişehir Valiliği"]={"durum":"ok","duyuru_adayı":valilik_candidates(raw),"taslak":"otomatik üretime alınmadı"}
+            except (UnicodeError,ValueError):
+                coverage["Eskişehir Valiliği"]={"durum":"ayrıştırılamadı"}
+        else:
+            coverage["Eskişehir Valiliği"]={"durum":"erişilemedi","neden":reason}
+        od_events,od_coverage=od_future.result()
+        events.extend(od_events)
+        coverage.update(od_coverage)
     day = now.date().isoformat()
     slots = max(0,LIMIT-state["days"].get(day,0))
     fresh = [event for event in sorted(events,key=lambda x:(x["status"]!="restored",x["timestamp"]),reverse=True)
@@ -243,6 +367,10 @@ def display_date(stamp):
 def script(event):
     if event.get("demo"):
         return ["Kurgusal deneme. Gerçek haber veya fotoğraf değildir."]
+    if event.get("category")=="concert":
+        stamp=dt.datetime.fromisoformat(event["timestamp"])
+        prefix="Ege türküleri Eskişehir’de. " if event.get("theme")=="ege" else ""
+        return [prefix+f"Odunpazarı Belediyesi’nin ücretsiz konseri, {stamp.day} {MONTHS[stamp.month-1]} {WEEKDAYS[stamp.weekday()].capitalize()} saat {stamp:%H.%M}’de {event['venue']}’nde."]
     if event.get("category")=="tram":
         day=dt.datetime.fromisoformat(event["timestamp"])
         return [f"ESTRAM, bakım ve onarım çalışması nedeniyle {day.day} {MONTHS[day.month-1]} tarihli gece tramvay seferlerinin yapılmayacağını duyurdu."]
@@ -263,6 +391,11 @@ def editorial_label(event,now):
     stamp=dt.datetime.fromisoformat(event["timestamp"])
     sources=event.get("sources",[])
     urls=[source.get("url") for source in sources]
+    if event.get("category")=="concert":
+        if (any(u.startswith(OD_ORIGIN+"/guncel/") for u in urls if isinstance(u,str)) and
+                event.get("venue") in VENUES and dt.timedelta(0)<stamp-now<=dt.timedelta(days=3)):
+            return "ETKİNLİK"
+        return None
     if event.get("category")=="tram":
         if ESTRAM in urls and event["status"]=="planned" and now.date()<=stamp.date()<=now.date()+dt.timedelta(days=3):
             return "DUYURU"
@@ -287,10 +420,12 @@ def render(args,event,now=None):
     for stale in [*artifact.glob("foto-*.jpg"), artifact/"haber-karti.jpg"]:
         stale.unlink(missing_ok=True)
     photos=prepare(event,artifact,args.photo_catalog)
-    hashtags = [] if event.get("demo") else (["Eskişehir","ESTRAM","Tramvay"] if event.get("category")=="tram" else ["Eskişehir",event["district"],"SuKesintisi"])
+    hashtags = ["Eskişehir","Odunpazarı"] if event.get("category")=="concert" else [] if event.get("demo") else (["Eskişehir","ESTRAM","Tramvay"] if event.get("category")=="tram" else ["Eskişehir",event["district"],"SuKesintisi"])
     lines=script(event)
     title=event["headline"]
-    if event.get("status")=="restored":
+    if event.get("category")=="concert":
+        title="Odunpazarı’nda ücretsiz konser"
+    elif event.get("status")=="restored":
         title=f"{event['neighborhood']} Mahallesi’ne yeniden su verildi"
     elif event.get("status")=="active" and event.get("category")!="tram":
         title=f"{event['neighborhood']} Mahallesi’nde su kesintisi"
@@ -304,6 +439,9 @@ def render(args,event,now=None):
         source="Kurgusal deneme" if event.get("demo") else event["sources"][0]["name"]
         if event.get("demo"):
             event_time="Gerçek haber değildir"
+        elif event.get("category")=="concert":
+            stamp=dt.datetime.fromisoformat(event["timestamp"])
+            event_time=f"{stamp.day} {MONTHS[stamp.month-1]} {stamp.year} · {stamp:%H.%M}"
         elif event.get("category")=="tram":
             stamp=dt.datetime.fromisoformat(event["timestamp"])
             event_time=f"{stamp.day} {MONTHS[stamp.month-1]} {stamp.year} · Sefer tarihi"
@@ -311,7 +449,7 @@ def render(args,event,now=None):
             stamp=dt.datetime.fromisoformat(event["restored"] if event.get("status")=="restored" else event["timestamp"])
             event_time=f"{stamp.day} {MONTHS[stamp.month-1]} {stamp.year} · {stamp:%H:%M}"
         path=artifact/"haber-karti.jpg"
-        make_editorial_card(path,title,label,source,event_time)
+        make_editorial_card(path,title,label,source,event_time,detail=event.get("venue"))
         card={"filename":path.name,"etiket":label,"kaynak":source,"olay_zamanı":event_time,"tür":"özgün tipografik haber kartı; fotoğraf yok"}
     if event.get("demo"):
         disclaimer="Kurgusal demo, gerçek haber değil."
