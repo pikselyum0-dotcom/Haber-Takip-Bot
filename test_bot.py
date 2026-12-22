@@ -5,6 +5,7 @@ from argparse import Namespace
 from unittest import TestCase, main
 from unittest.mock import patch
 import bot
+import photo_post
 
 NOW=datetime(2026,12,22,13,20,tzinfo=bot.TZ)
 NOTE=("""<h2 class="no-margin-top">Odunpazarı İlçesi 71 Evler Mahallesi Bir Sokak</h2>
@@ -41,6 +42,27 @@ class BotTest(TestCase):
     def test_unsafe_xml_rejected(self):
         with self.assertRaises(ValueError):
             bot.rss_source({},b"<!DOCTYPE x [<!ENTITY y 'z'>]><x>hello</x>",NOW)
+
+    def test_photo_default_and_wrong_event_drop(self):
+        with tempfile.TemporaryDirectory() as d:
+            d=Path(d)
+            e=bot.eski_items(NOTE,NOW)[0]
+            manifest=d/"photos.json"
+            bot.save_json(manifest,{e["id"]:[{"exact_event_reviewed": True, "no_ai_or_archival":True,
+                "privacy_reviewed":True,"event_source":bot.ESKI,"event_timestamp":"different-event"}]})
+            with patch("photo_post.commons") as fetch:
+                self.assertEqual(photo_post.prepare(e,d,manifest),[])
+                fetch.assert_not_called()
+            manifest.write_text("{}")
+            bot.render(Namespace(out=d,photo_catalog=manifest),e)
+            self.assertEqual(list((d/e["id"]).glob("*.jpg")),[])
+            self.assertIn("Yalnız metin",(d/e["id"]/"aciklama.txt").read_text())
+    def test_photo_provider_wrong_license_rejected(self):
+        with patch("photo_post.safe_get") as fetch:
+            fetch.return_value=b'{"query":{"pages":[{"imageinfo":[{"extmetadata":{"LicenseUrl":{"value":"https://creativecommons.org/licenses/by-nc/4.0/"}}}]}]}}'
+            with self.assertRaises(ValueError):
+                photo_post.commons({"commons_file":"File:Ornek.jpg","license":"cc-by-4.0"})
+            self.assertEqual(fetch.call_count,1)
 
 if __name__=="__main__":
     main()

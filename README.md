@@ -1,18 +1,16 @@
-# Eskişehir Haber Botu
+# Eskişehir Haber Postu
 
-0 TL bütçeli, yayın yapmayan pilot. Her saat :17’de GitHub Actions standart Linux üzerinde çalışır; GitHub zamanlamayı geciktirebilir. İş yalnızca bu kamuya açık depoda çalışır; ücretli API, deneme, sunucu veya kart yok. Ücretli Actions harcaması açılmamalı.
+0 TL bütçeli, **özel inceleme taslağı** pilotu. Ses, video, yapay görsel ya da otomatik sosyal medya yayını yok. GitHub Actions standart Linux’ta saatte bir (:17) tarama planlar; GitHub geciktirebilir. İş yalnız bu kamuya açık depoda çalışır. Kart, ücretli API, deneme veya ücretli sunucu yok.
 
-- ESKİ su kesintisi ve ESTRAM’ın tarihli gece tramvayı iptali duyuruları güvenli yapısal ayrıştırma ile video olabilir. Yerel RSS ve EBB adayları taranır ama ayrıca doğrulanmadıkları sürece video olmaz. EBB RSS ilk testte HTTP 500 döndürdü. Kaynak yoksa, iddia belirsizse veya haber kapsam dışındaysa üretim yok.
-- Kişi, sokak, adres, hassas olay ve üçüncü taraf görüntüsü alınmaz. Özgün Türkçe anlatım, özgün grafikler; 1080×1920, 20–40 saniye, gömülü altyazı+SRT, kaynak ve açıklama. İstanbul saatine göre 5 haber/gün, en çok 1 haber/çalıştırma. Tekrar kaydı yalnızca özet kimlik ve tarih tutar.
-- Ses: [Piper Antalia (Patientdesk.ai)](https://huggingface.co/ozgurguler/piper-tr-antalia-medium), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); sentetik. Model dosyalarının sürümü ve SHA-256 özetleri sabittir.
+- ESKİ su kesintileri ve ESTRAM’ın tarihli gece tramvayı iptalleri, resmî kaynağın doğrulanabilir alanlarından kısa Türkçe post metni olur. Diğer yerel RSS ve belediye haberleri şu an aday taramasıdır, otomatik taslağa alınmaz.
+- Bir habere ait hakları ve kimliği doğrulanmış **1 fotoğraf** varsa tek post; **2–4 fotoğraf** varsa kaydırmalı post taslağı. Fotoğraflar kırpılmadan 1080×1350 JPEG’e sığdırılır, EXIF kaldırılır. Başlık, kaynak, fotoğrafçı ve lisans/atıf ayrı açıklama dosyasında yer alır.
+- **Doğru fotoğraf yoksa sadece metin**. RSS/OG görseli, başka olayın fotoğrafı, arşiv/stok, ekran görüntüsü ve yapay görsel kullanma. Geçerli lisans bir fotoğrafın söz konusu olayı gösterdiğini kanıtlamaz. Fotoğraf kaydı editör tarafından olay ve mahremiyet açısından doğrulanır.
+- Kişi veya özel adres metne alınmaz. İstanbul saatiyle günde en fazla beş, her çalıştırmada en fazla bir inceleme taslağı. Gerçek taslak kamuya açık GitHub çıktısına konmaz.
 
-## iPad’de demo
-Actions → Eskişehir Haber Botu → Run workflow → demo. Başarılı çalıştırmanın Artifacts bölümündeki demo-gercek-haber-degil dosyasını indir. Demo gerçek haber değildir. Gerçek haber dosyası kamuya açık Actions çıktısına konulmaz.
+## Fotoğraf kaydı
+Deponun photo_manifest.json dosyası başlangıçta boştur. Kaydı yalnız fotoğrafı ve olayı doğrulayan editör ekler: haberin anonim kimliğine bir liste, her girişe commons_file (tam File:… başlığı), license (cc0, cc-by-4.0 veya cc-by-sa-4.0), fotoğrafın SHA-256 değeri sha256, exact_event_reviewed, no_ai_or_archival ve privacy_reviewed için true; resmî kayıtla eşleşen event_source ve event_timestamp. İsteğe bağlı kayıt için bile anahtar, özel bilgi ve özel fotoğraf konmaz. Kodu kaynak lisansı, atıf, fotoğraf boyutu, indirme özeti ve değişmiş dosya için tekrar denetler. CC BY-SA fotoğrafın boyutlandırılmış sürümü aynı koşullarla dağıtılır. Bir öğe doğrulanmazsa düşürülür; eksik görsel başka görselle yer değiştirmez.
 
-## Gerçek haber taslağına özel teslim
-Telegram’da doğrulanmış @BotFather üzerinden ücretsiz bot oluştur, yeni botun kişisel sohbetini aç ve Başlat’a dokun. GitHub repo Settings → Secrets and variables → Actions → New repository secret üzerinden botun anahtarını TELEGRAM_BOT_TOKEN ve kendi kişisel sayısal sohbet kimliğini TELEGRAM_CHAT_ID adıyla ekle. Değerleri sohbetlere veya depo dosyalarına yazma. Grup veya kanal kullanılmaz.
+## Özel inceleme
+iPad’den Actions → Eskişehir Haber Postu → Run workflow → demo, yalnız kurgusal metin çıktısı indirir. Gerçek taslak Telegram için GitHub Settings → Secrets and variables → Actions’ta TELEGRAM_BOT_TOKEN ve kişisel TELEGRAM_CHAT_ID saklanır. Önce Telegram’da kendi botunun özel sohbetini başlat. Değerleri sohbetlere/depo dosyalarına yazma. Ayarlar yoksa saatlik iş tarama yapar ama gerçek taslak oluşturmaz. canli_test, mevcut resmî aday varsa kişisel teslimi sınar; yoksa video veya post uydurmaz.
 
-Actions’da canli_test seçimi güncel doğrulanmış örnek varsa özel sohbet teslimini test eder. Anahtar bulunmadığında otomatik saatlik çalışma sadece kaynak tarar, gerçek taslak üretmez. Sosyal medya otomasyonu bulunmaz.
-
-## Telegram olmadan yerel özel taslak
-Python 3.11+, FFmpeg/ffprobe, DejaVu fontları gerekir. requirements.txt ile sanal ortamı kur; bash install_voice.sh MODEL_KLASÖRÜ komutuyla ağırlıkları doğrula. python bot.py scan --live-test ile güncel resmî örnek seç; python bot.py render --model MODEL_KLASÖRÜ/tr_TR-antalia-medium.onnx ile özel output klasörüne çıktı al. Bu dosyaları kamuya açık depoya koyma. python -m unittest -v komutu kaynak, tekrar ve kota testlerini çalıştırır.
+Telegram olmadan, teknik yerel önizleme: python3 bot.py scan --live-test ve python3 bot.py render. Gerçek çıktı output dizinine gider; depoya eklenmez. Onaylı fotoğraf kaydı varsa Pillow için pip install -r requirements.txt. python3 -m unittest -v ile testleri çalıştır.

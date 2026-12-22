@@ -9,12 +9,9 @@ from html.parser import HTMLParser
 import json
 from pathlib import Path
 import re
-import subprocess
 import sys
-import tempfile
 from urllib.parse import urlsplit, urlunsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
-import wave
 import xml.etree.ElementTree as ET
 from zoneinfo import ZoneInfo
 
@@ -239,58 +236,49 @@ def select(args, now):
     save_json(args.queue,{"day":day,"events":fresh,"source_health":coverage})
     print(json.dumps({"adet":len(fresh),"sağlık":coverage},ensure_ascii=False))
 
-def spoken(stamp):
+def display_date(stamp):
     when = dt.datetime.fromisoformat(stamp)
-    return f"{when.day} {MONTHS[when.month-1]}, saat {when.hour:02d}:{when.minute:02d}"
+    return f"{when.day} {MONTHS[when.month-1]} saat {when:%H:%M}"
 
 def script(event):
     if event.get("demo"):
-        return ["Bu bir deneme videosu. Gerçek bir haber değil.",
-                "Eskişehir haber botu, ses ve altyazı sistemini test ediyor.",
-                "Normal çalışmada yalnızca doğrulanabilen bilgiler kullanılır.",
-                "Bu örnekte gördüğünüz çizimler özgün ve temsilî.",
-                "Videolar, sosyal medyaya değil, önce editörün kontrolüne gider."]
+        return ["Kurgusal deneme. Gerçek haber veya fotoğraf değildir."]
     if event.get("category")=="tram":
         day=dt.datetime.fromisoformat(event["timestamp"])
-        date=f"{day.day} {MONTHS[day.month-1]}"
-        return ["Gece tramvayını kullanacak Eskişehirliler için bir ulaşım duyurusu var.",
-                f"ESTRAM, {date} tarihli gece seferlerinin yapılmayacağını açıkladı.",
-                "Duyuruda gerekçe olarak bakım ve onarım çalışmaları gösterildi.",
-                "Yola çıkmadan önce güncel sefer bilgilerine ESTRAM'ın sitesinden bakabilirsiniz.",
-                "Resmî duyuru bağlantısı açıklamada."]
+        return [f"ESTRAM, bakım ve onarım çalışması nedeniyle {day.day} {MONTHS[day.month-1]} tarihli gece tramvay seferlerinin yapılmayacağını duyurdu."]
     district, loc = event["district"], event["neighborhood"]
-    time = spoken(event["timestamp"])
-    if event["status"] == "restored":
-        lead = f"{district}, {loc} Mahallesi'nde su yeniden veriliyor."
-        timing = f"ESKİ'ye göre kesinti {time} civarında başladı."
-        step = f"Su, {spoken(event['restored'])} itibarıyla yeniden verilmeye başlandı."
-    elif event["status"] == "planned":
-        lead = f"{district}, {loc} Mahallesi için su kesintisi duyuruldu."
-        timing = f"ESKİ'nin açıkladığı başlangıç: {time}."
-        step = "Yeni bir bilgi için ESKİ'nin su kesintisi sayfasını takip edebilirsiniz."
-    else:
-        lead = f"{district}, {loc} Mahallesi'nin bir bölümünde su kesintisi oldu."
-        timing = f"ESKİ, kesintinin {time} civarında başladığını bildirdi."
-        step = "Güncel durumu ESKİ'nin su kesintisi sayfasından kontrol edebilirsiniz."
-    return [lead, timing, "Duyuru, mahallenin tamamını değil, bir bölümünü kapsıyor.", step, "Kaynak bağlantısı açıklamada."]
-
-def run(cmd, **kwargs):
-    return subprocess.run(cmd,check=True,timeout=180,**kwargs)
+    time=display_date(event["timestamp"])
+    if event["status"]=="restored":
+        end=dt.datetime.fromisoformat(event["restored"])
+        end_label=f"{end:%H:%M}" if end.date()==dt.datetime.fromisoformat(event["timestamp"]).date() else display_date(event["restored"])
+        return [f"{district} ilçesinin {loc} Mahallesi’nde su kesintisi yaşandı.",
+                f"ESKİ’ye göre {time} civarında başlayan kesintinin ardından {end_label} itibarıyla mahalleye yeniden su verildi."]
+    if event["status"]=="planned":
+        return [f"ESKİ, {district} ilçesinin {loc} Mahallesi’nin bir bölümünde {time} itibarıyla su kesintisi planlandığını duyurdu."]
+    return [f"ESKİ’ye göre {district} ilçesinin {loc} Mahallesi’nin bir bölümünde {time} civarında su kesintisi başladı."]
 
 def render(args,event):
-    from video import make_video
+    from photo_post import prepare
     artifact = args.out/event["id"]
     artifact.mkdir(parents=True,exist_ok=True)
-    lines = script(event)
-    make_video(event, lines, artifact, args.model)
-    disclaimer = "DENEME – GERÇEK HABER DEĞİL" if event.get("demo") else "İnceleme taslağı; yayımlamadan önce kaynak güncelliğini kontrol et."
+    for stale in artifact.glob("foto-*.jpg"):
+        stale.unlink()
+    photos=prepare(event,artifact,args.photo_catalog)
+    disclaimer=("Kurgusal demo, gerçek haber değil." if event.get("demo") else
+                ("Özel inceleme taslağı. Yayımlamadan önce güncelliğini ve fotoğraf atıflarını kontrol et." if photos else
+                 "Yalnız metin: Bu habere ait yeniden kullanım izni doğrulanmış fotoğraf yok."))
     hashtags = [] if event.get("demo") else (["Eskişehir","ESTRAM","Tramvay"] if event.get("category")=="tram" else ["Eskişehir",event["district"],"SuKesintisi"])
-    meta = {"başlık":event["headline"],"açıklama":" ".join(lines[:3]),"metin":" ".join(lines),
-            "kaynaklar":event["sources"],"etiketler":hashtags,"not":disclaimer,
-            "görseller":"Yerel olarak çizilmiş temsilî grafikler; üçüncü taraf medya yok.","ses":"Piper Antalia (Patientdesk.ai), CC BY 4.0; sentetik ses. https://huggingface.co/ozgurguler/piper-tr-antalia-medium", 
-            "taslak":True}
-    save_json(artifact/"haber.json", meta)
-    (artifact/"aciklama.txt").write_text(event["headline"]+"\n\n"+meta["açıklama"]+"\n\n"+"\n".join(s["name"]+": "+s["url"] for s in meta["kaynaklar"])+"\n"+" ".join("#"+x for x in hashtags)+"\n\n"+disclaimer+"\nSentetik ses: Antalia (Patientdesk.ai), CC BY 4.0. https://huggingface.co/ozgurguler/piper-tr-antalia-medium\n")
+    lines=script(event)
+    title=event["headline"]
+    if event.get("status")=="restored":
+        title=f"{event['neighborhood']} Mahallesi’nde su yeniden verilmeye başlandı"
+    credits=[f"Fotoğraf {i}: {x['author']} / {x['license']} · {x['url']} · {x['license_url']} · {x['changes']}" for i,x in enumerate(photos,1)]
+    meta={"başlık":title,"açıklama":" ".join(lines),"kaynaklar":event["sources"],"etiketler":hashtags,
+          "not":disclaimer,"görseller":photos,"biçim":("kaydırmalı" if len(photos)>1 else "tek fotoğraf" if photos else "yalnız metin"),
+          "taslak":True,"otomatik_yayın":False}
+    save_json(artifact/"haber.json",meta)
+    (artifact/"aciklama.txt").write_text(title+"\n\n"+meta["açıklama"]+"\n\n"+"\n".join(s["name"]+": "+s["url"] for s in meta["kaynaklar"])+
+       "\n"+" ".join("#"+x for x in hashtags)+"\n"+("\n".join(credits)+"\n" if credits else "")+"\n"+disclaimer+"\n")
 
 def render_queue(args,now):
     q = json.loads(args.queue.read_text())
@@ -310,7 +298,7 @@ def render_queue(args,now):
             state["events"]={k:v for k,v in state["events"].items() if v>=oldest}
             state["days"]={k:v for k,v in state["days"].items() if k>=oldest}
             save_json(args.state,state)
-        print("Video ve teslim dosyaları doğrulandı:", event["id"])
+        print("İnceleme dosyaları doğrulandı:", event["id"])
 
 def main():
     p=argparse.ArgumentParser()
@@ -318,7 +306,7 @@ def main():
     p.add_argument("--state",type=Path,default=Path("bot_state.json"))
     p.add_argument("--queue",type=Path,default=Path("queue.json"))
     p.add_argument("--out",type=Path,default=Path("output"))
-    p.add_argument("--model",type=Path)
+    p.add_argument("--photo-catalog",type=Path,default=BASE/"photo_manifest.json")
     p.add_argument("--live-test",action="store_true")
     args=p.parse_args()
     now=dt.datetime.now(TZ)
@@ -327,7 +315,7 @@ def main():
     elif args.mode=="render":
         render_queue(args,now)
     else:
-        render(args,{"id":"demo","demo":True,"headline":"Haber botu nasıl çalışıyor?","sources":[]})
+        render(args,{"id":"demo","demo":True,"headline":"Eskişehir haber postu: örnek taslak","sources":[]})
 
 if __name__=="__main__":
     main()

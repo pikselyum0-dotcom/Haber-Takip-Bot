@@ -1,8 +1,10 @@
-"""Send a generated video only to an explicitly configured personal chat."""
+"""Send review-only post files to an explicitly configured personal chat."""
 import argparse
+from io import BytesIO
 import json
 import os
 from pathlib import Path
+from zipfile import ZipFile, ZIP_DEFLATED
 import re
 import secrets
 from urllib.error import HTTPError, URLError
@@ -31,20 +33,29 @@ def sender(out):
     identity=api("getChat",json.dumps({"chat_id":int(chat)}).encode(),"application/json")
     if identity.get("type")!="private" or identity.get("id")!=int(chat):
         raise ValueError("Yalnız kişisel Telegram sohbeti kabul edilir")
-    for movie in sorted(out.glob("*/video.mp4")):
-        if movie.stat().st_size>12*1024*1024:
-            raise ValueError("Dosya özel teslim sınırını aşıyor")
-        m=json.loads((movie.parent/"haber.json").read_text())
-        if not m.get("taslak"):
-            raise ValueError("Yalnızca taslaklar kabul edilir")
-        caption=("İNCELEME TASLAĞI\n"+(movie.parent/"aciklama.txt").read_text())[:950]
-        boundary=secrets.token_hex(24)
-        chunks=[]
-        for name,value in {"chat_id":chat,"caption":caption,"supports_streaming":"true","protect_content":"true"}.items():
-            chunks.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode())
-        chunks.extend([f'--{boundary}\r\nContent-Disposition: form-data; name="video"; filename="haber.mp4"\r\nContent-Type: video/mp4\r\n\r\n'.encode(),
-                       movie.read_bytes(),f"\r\n--{boundary}--\r\n".encode()])
-        result=api("sendVideo",b"".join(chunks),"multipart/form-data; boundary="+boundary)
+    for metadata in sorted(out.glob("*/haber.json")):
+        folder=metadata.parent
+        m=json.loads(metadata.read_text())
+        if not m.get("taslak") or m.get("otomatik_yayın") is not False:
+            raise ValueError("Yalnızca yayımlanmamış taslaklar kabul edilir")
+        source_text=(folder/"aciklama.txt").read_text()
+        photos=[folder/x["filename"] for x in m["görseller"]]
+        if not photos:
+            result=api("sendMessage",json.dumps({"chat_id":int(chat),"text":"İNCELEME TASLAĞI\n"+source_text[:3600],"link_preview_options":{"is_disabled":True}}).encode(),"application/json")
+        else:
+            package=BytesIO()
+            with ZipFile(package,"w",compression=ZIP_DEFLATED) as z:
+                for f in [metadata,folder/"aciklama.txt",*photos]:
+                    if f.parent!=folder or f.stat().st_size>4*1024*1024:
+                        raise ValueError("Dosya özel teslim sınırını aşıyor")
+                    z.write(f,arcname=f.name)
+            boundary=secrets.token_hex(24)
+            chunks=[]
+            for name,value in {"chat_id":chat,"caption":"İNCELEME TASLAĞI\n"+m["başlık"][:150]}.items():
+                chunks.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode())
+            chunks.extend([f'--{boundary}\r\nContent-Disposition: form-data; name="document"; filename="haber-postu.zip"\r\nContent-Type: application/zip\r\n\r\n'.encode(),
+                           package.getvalue(),f"\r\n--{boundary}--\r\n".encode()])
+            result=api("sendDocument",b"".join(chunks),"multipart/form-data; boundary="+boundary)
         if not result.get("message_id") or result.get("chat",{}).get("id")!=int(chat):
             raise RuntimeError("Telegram teslim kaydı doğrulanamadı")
         print("Telegram kişisel taslak teslimi doğrulandı.")
