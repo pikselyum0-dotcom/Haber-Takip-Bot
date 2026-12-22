@@ -1,0 +1,93 @@
+name: Eskişehir Haber Botu
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "demo: kurgusal video • haber: normal tarama • canli_test: güncel resmî örnek"
+        type: choice
+        options:
+          - demo
+          - haber
+          - canli_test
+        default: demo
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: eskisehir-haber-takip
+  cancel-in-progress: false
+jobs:
+  scan:
+    name: Ücretsiz tarama ve özel taslak
+    if: github.repository == 'pikselyum0-dotcom/Haber-Takip-Bot' && github.event.repository.visibility == 'public' && github.ref_name == github.event.repository.default_branch
+    # Standart Linux runner. Özel depoda çalışmaz; ücretli runner, API veya deneme yok.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    permissions:
+      contents: write
+    env:
+      MODE: ${{ github.event.inputs.mode || 'haber' }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Kaynakları tara
+        if: env.MODE != 'demo'
+        id: scan
+        env:
+          HAS_TELEGRAM: ${{ secrets.TELEGRAM_BOT_TOKEN != '' && secrets.TELEGRAM_CHAT_ID != '' }}
+        run: |
+          set -euo pipefail
+          flags=()
+          if [[ "$MODE" == canli_test ]]; then flags+=(--live-test); fi
+          python3 bot.py scan "${flags[@]}"
+          if [[ "$HAS_TELEGRAM" != true ]]; then
+            echo 'Özel teslim kapalı: Telegram ayarları yok. Gerçek haber videosu oluşturulmadı.' >> "$GITHUB_STEP_SUMMARY"
+            if [[ "$MODE" == canli_test ]]; then exit 1; fi
+          elif python3 -c 'import json; assert json.load(open("queue.json"))["events"]'; then
+            echo 'render=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'Otomatik üretim için doğrulanmış güncel aday yok.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Türkçe ses ve video araçlarını hazırla
+        if: env.MODE == 'demo' || steps.scan.outputs.render == 'true'
+        run: |
+          set -euo pipefail
+          command -v ffmpeg
+          command -v ffprobe
+          python3 -m venv "$RUNNER_TEMP/news-python"
+          "$RUNNER_TEMP/news-python/bin/pip" install --no-cache-dir --requirement requirements.txt
+          bash install_voice.sh "$RUNNER_TEMP/news-voice"
+      - name: Videoyu ve altyazıyı oluştur, dosyayı doğrula
+        if: env.MODE == 'demo' || steps.scan.outputs.render == 'true'
+        run: |
+          set -euo pipefail
+          command=render
+          if [[ "$MODE" == demo ]]; then command=demo; fi
+          "$RUNNER_TEMP/news-python/bin/python" bot.py "$command" --model "$RUNNER_TEMP/news-voice/tr_TR-antalia-medium.onnx"
+      - name: Üretim sayacını ve tekrar kaydını sakla
+        if: env.MODE == 'haber' && steps.scan.outputs.render == 'true'
+        run: |
+          set -euo pipefail
+          if [[ ! -f bot_state.json ]]; then exit 0; fi
+          git config user.name 'Eskişehir Haber Botu'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- bot_state.json
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m 'Haber tekrar ve kota kaydını güncelle'
+          git push origin HEAD
+      - name: Gerçek haber taslağını özel Telegram sohbetinde teslim et
+        if: env.MODE != 'demo' && steps.scan.outputs.render == 'true'
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python3 telegram_review.py output
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        name: Kurgusal demo dosyasını indirilebilir yap
+        if: env.MODE == 'demo'
+        with:
+          name: demo-gercek-haber-degil
+          path: output/demo/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
