@@ -1,8 +1,9 @@
 from datetime import datetime, timedelta
+from importlib.util import find_spec
 import tempfile
 from pathlib import Path
 from argparse import Namespace
-from unittest import TestCase, main
+from unittest import TestCase, main, skipUnless
 from unittest.mock import patch
 import bot
 import photo_post
@@ -54,7 +55,7 @@ class BotTest(TestCase):
                 self.assertEqual(photo_post.prepare(e,d,manifest),[])
                 fetch.assert_not_called()
             manifest.write_text("{}")
-            bot.render(Namespace(out=d,photo_catalog=manifest),e)
+            bot.render(Namespace(out=d,photo_catalog=manifest),e,NOW+timedelta(hours=4))
             self.assertEqual(list((d/e["id"]).glob("*.jpg")),[])
             self.assertIn("Yalnız metin",(d/e["id"]/"aciklama.txt").read_text())
     def test_photo_provider_wrong_license_rejected(self):
@@ -63,6 +64,38 @@ class BotTest(TestCase):
             with self.assertRaises(ValueError):
                 photo_post.commons({"commons_file":"File:Ornek.jpg","license":"cc-by-4.0"})
             self.assertEqual(fetch.call_count,1)
+
+    def test_editorial_urgency(self):
+        e=bot.eski_items(NOTE,NOW)[0]
+        self.assertEqual(bot.editorial_label(e,NOW),"GÜNDEM")
+        self.assertIsNone(bot.editorial_label(e,NOW+timedelta(hours=4)))
+        active=dict(e,status="active", timestamp=(NOW-timedelta(minutes=30)).isoformat(),restored=None)
+        self.assertEqual(bot.editorial_label(active,NOW),"SON DAKİKA")
+        self.assertEqual(bot.editorial_label(active,NOW+timedelta(hours=2)),"GÜNDEM")
+        self.assertIsNone(bot.editorial_label(dict(active,sources=[]),NOW))
+        self.assertEqual(bot.editorial_label(dict(e,status="planned",timestamp=(NOW+timedelta(minutes=30)).isoformat()),NOW),"DUYURU")
+
+    @skipUnless(find_spec("PIL"),"Pillow integration")
+    def test_actual_style_card_and_synthetic_demo(self):
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as target:
+            folder=Path(target)
+            manifest=folder/"photos.json"
+            manifest.write_text("{}")
+            a=Namespace(out=folder,photo_catalog=manifest)
+            e=bot.eski_items(NOTE,NOW)[0]
+            for expected,event in [("GÜNDEM",e),("ÖRNEK",{"id":"demo","demo":True,"headline":"Kurgusal test kartı","sources":[]})]:
+                bot.render(a,event,NOW)
+                result=folder/event["id"]
+                import json
+                info=json.loads((result/"haber.json").read_text())
+                self.assertEqual(info["kart"]["etiket"],expected)
+                self.assertEqual(info["görseller"],[])
+                self.assertFalse(info["otomatik_yayın"])
+                with Image.open(result/"haber-karti.jpg") as im:
+                    self.assertEqual(im.size,(1080,1350))
+                    self.assertFalse(im.getexif())
+                    im.verify()
 
 if __name__=="__main__":
     main()

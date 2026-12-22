@@ -118,3 +118,60 @@ def prepare(event,folder,catalog_path):
             seen.add(entry["sha256"])
             valid.append(meta)
     return valid
+
+def make_editorial_card(path, title, label, source, time_text):
+    """Original plain typesetting, no generative imagery or newspaper impersonation."""
+    from PIL import Image, ImageDraw, ImageFont
+    canvas=Image.new("RGB",(1080,1350),"#F7F3E9")
+    d=ImageDraw.Draw(canvas)
+    ink="#171D20"
+    accent="#A32330" if label=="SON DAKİKA" else "#22435B"
+    colors={"label":accent,"secondary":"#465760","rule":"#CAD0D0"}
+    def font(name,n):
+        return ImageFont.truetype(name,n)
+    sans="DejaVuSans.ttf"
+    bold="DejaVuSans-Bold.ttf"
+    serif="DejaVuSerif-Bold.ttf"
+    def put(x,y,s,f,fill=ink):
+        d.text((x,y),s,font=f,fill=fill,anchor="lt")
+    d.rectangle((0,0,1080,19),fill=accent)
+    put(84,88,"ESKİŞEHİR",font(bold,53))
+    put(86,154,"YEREL HABER",font(sans,24),colors["secondary"])
+    d.line((84,226,996,226),fill=colors["rule"],width=3)
+    flag=font(bold,29)
+    flag_w=round(d.textlength(label,font=flag))+58
+    d.rounded_rectangle((84,294,84+flag_w,359),radius=6,fill=accent)
+    put(112,311,label,flag,"#FFFFFF")
+    def wrap(s,f):
+        lines=[]
+        curr=""
+        for w in s.split():
+            trial=(curr+" "+w).strip()
+            if curr and d.textlength(trial,font=f)>912:
+                lines.append(curr)
+                curr=w
+            else:
+                curr=trial
+        return lines+[curr]
+    size=89
+    while size>=51:
+        tf=font(serif,size)
+        lines=wrap(title,tf)
+        if len(lines)<=4 and all(d.textlength(li,font=tf)<=912 for li in lines):
+            break
+        size-=2
+    else:
+        raise ValueError("Başlık haber kartına sığmadı")
+    y=414
+    for line in lines:
+        put(80,y,line,tf)
+        y+=size+17
+    d.line((84,971,996,971),fill=colors["rule"],width=3)
+    put(84,1023,"KAYNAK",font(bold,21),colors["secondary"])
+    put(84,1061,source,font(bold,34))
+    put(84,1116,time_text,font(sans,30),colors["secondary"])
+    put(84,1246,"HABER KARTI  /  FOTOĞRAF İÇERMEZ",font(bold,21),colors["secondary"])
+    canvas.save(path,format="JPEG",quality=94,optimize=True)
+    with Image.open(path) as check:
+        assert check.size==(1080,1350) and not check.getexif()
+        check.verify()

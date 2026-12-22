@@ -40,6 +40,8 @@ def sender(out):
             raise ValueError("Yalnızca yayımlanmamış taslaklar kabul edilir")
         source_text=(folder/"aciklama.txt").read_text()
         photos=[folder/x["filename"] for x in m["görseller"]]
+        if m.get("kart"):
+            photos.append(folder/m["kart"]["filename"])
         if not photos:
             result=api("sendMessage",json.dumps({"chat_id":int(chat),"text":"İNCELEME TASLAĞI\n"+source_text[:3600],"link_preview_options":{"is_disabled":True}}).encode(),"application/json")
         else:

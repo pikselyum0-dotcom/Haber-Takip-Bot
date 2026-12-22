@@ -257,28 +257,77 @@ def script(event):
         return [f"ESKİ, {district} ilçesinin {loc} Mahallesi’nin bir bölümünde {time} itibarıyla su kesintisi planlandığını duyurdu."]
     return [f"ESKİ’ye göre {district} ilçesinin {loc} Mahallesi’nin bir bölümünde {time} civarında su kesintisi başladı."]
 
-def render(args,event):
-    from photo_post import prepare
+def editorial_label(event,now):
+    if event.get("demo"):
+        return "ÖRNEK"
+    stamp=dt.datetime.fromisoformat(event["timestamp"])
+    sources=event.get("sources",[])
+    urls=[source.get("url") for source in sources]
+    if event.get("category")=="tram":
+        if ESTRAM in urls and event["status"]=="planned" and now.date()<=stamp.date()<=now.date()+dt.timedelta(days=3):
+            return "DUYURU"
+        return None
+    if ESKI not in urls or event.get("district") not in DISTRICTS or not event.get("neighborhood"):
+        return None
+    age=now-stamp
+    if event["status"]=="active" and dt.timedelta(0)<=age<=dt.timedelta(hours=4):
+        return "SON DAKİKA" if age<=dt.timedelta(minutes=90) else "GÜNDEM"
+    if event["status"]=="planned" and dt.timedelta(0)<=stamp-now<=dt.timedelta(hours=24):
+        return "DUYURU"
+    if event["status"]=="restored" and event.get("restored"):
+        end=dt.datetime.fromisoformat(event["restored"])
+        if dt.timedelta(0)<=now-end<=dt.timedelta(hours=3) and end-stamp>=dt.timedelta(minutes=30):
+            return "GÜNDEM"
+    return None
+
+def render(args,event,now=None):
+    from photo_post import prepare, make_editorial_card
     artifact = args.out/event["id"]
     artifact.mkdir(parents=True,exist_ok=True)
-    for stale in artifact.glob("foto-*.jpg"):
-        stale.unlink()
+    for stale in [*artifact.glob("foto-*.jpg"), artifact/"haber-karti.jpg"]:
+        stale.unlink(missing_ok=True)
     photos=prepare(event,artifact,args.photo_catalog)
-    disclaimer=("Kurgusal demo, gerçek haber değil." if event.get("demo") else
-                ("Özel inceleme taslağı. Yayımlamadan önce güncelliğini ve fotoğraf atıflarını kontrol et." if photos else
-                 "Yalnız metin: Bu habere ait yeniden kullanım izni doğrulanmış fotoğraf yok."))
     hashtags = [] if event.get("demo") else (["Eskişehir","ESTRAM","Tramvay"] if event.get("category")=="tram" else ["Eskişehir",event["district"],"SuKesintisi"])
     lines=script(event)
     title=event["headline"]
     if event.get("status")=="restored":
-        title=f"{event['neighborhood']} Mahallesi’nde su yeniden verilmeye başlandı"
+        title=f"{event['neighborhood']} Mahallesi’ne yeniden su verildi"
+    elif event.get("status")=="active" and event.get("category")!="tram":
+        title=f"{event['neighborhood']} Mahallesi’nde su kesintisi"
+    elif event.get("status")=="planned" and event.get("category")=="tram":
+        title="Gece tramvayı seferleri iptal"
+    elif event.get("status")=="planned":
+        title=f"{event['neighborhood']} Mahallesi’nde planlı su kesintisi"
+    label=editorial_label(event,now or dt.datetime.now(TZ)) if not photos else None
+    card=None
+    if label:
+        source="Kurgusal deneme" if event.get("demo") else event["sources"][0]["name"]
+        if event.get("demo"):
+            event_time="Gerçek haber değildir"
+        elif event.get("category")=="tram":
+            stamp=dt.datetime.fromisoformat(event["timestamp"])
+            event_time=f"{stamp.day} {MONTHS[stamp.month-1]} {stamp.year} · Sefer tarihi"
+        else:
+            stamp=dt.datetime.fromisoformat(event["restored"] if event.get("status")=="restored" else event["timestamp"])
+            event_time=f"{stamp.day} {MONTHS[stamp.month-1]} {stamp.year} · {stamp:%H:%M}"
+        path=artifact/"haber-karti.jpg"
+        make_editorial_card(path,title,label,source,event_time)
+        card={"filename":path.name,"etiket":label,"kaynak":source,"olay_zamanı":event_time,"tür":"özgün tipografik haber kartı; fotoğraf yok"}
+    if event.get("demo"):
+        disclaimer="Kurgusal demo, gerçek haber değil."
+    elif card:
+        disclaimer="Haber kartı fotoğraf içermez. Özel inceleme taslağı."
+    elif photos:
+        disclaimer="Özel inceleme taslağı. Yayımlamadan önce güncelliğini ve fotoğraf atıflarını kontrol et."
+    else:
+        disclaimer="Yalnız metin: Haber kartı ölçütleri karşılanmadı, yeniden kullanım izni doğrulanmış olay fotoğrafı yok."
     credits=[f"Fotoğraf {i}: {x['author']} / {x['license']} · {x['url']} · {x['license_url']} · {x['changes']}" for i,x in enumerate(photos,1)]
-    meta={"başlık":title,"açıklama":" ".join(lines),"kaynaklar":event["sources"],"etiketler":hashtags,
-          "not":disclaimer,"görseller":photos,"biçim":("kaydırmalı" if len(photos)>1 else "tek fotoğraf" if photos else "yalnız metin"),
+    meta={"başlık":title,"açıklama":" ".join(lines),"kaynaklar":event["sources"],"etiketler":hashtags,"not":disclaimer,
+          "görseller":photos,"kart":card,"biçim":("kaydırmalı" if len(photos)>1 else "tek fotoğraf" if photos else "haber kartı" if card else "yalnız metin"),
           "taslak":True,"otomatik_yayın":False}
     save_json(artifact/"haber.json",meta)
     (artifact/"aciklama.txt").write_text(title+"\n\n"+meta["açıklama"]+"\n\n"+"\n".join(s["name"]+": "+s["url"] for s in meta["kaynaklar"])+
-       "\n"+" ".join("#"+x for x in hashtags)+"\n"+("\n".join(credits)+"\n" if credits else "")+"\n"+disclaimer+"\n")
+        "\n"+" ".join("#"+x for x in hashtags)+"\n"+("\n".join(credits)+"\n" if credits else "")+"\n"+disclaimer+"\n")
 
 def render_queue(args,now):
     q = json.loads(args.queue.read_text())
@@ -290,7 +339,7 @@ def render_queue(args,now):
         test = event.get("demo") or event.get("review_test")
         if not test and (state["days"].get(day,0)>=LIMIT or event["id"] in state["events"]):
             continue
-        render(args,event)
+        render(args,event,now)
         if not test:
             state["days"][day] = state["days"].get(day,0)+1
             state["events"][event["id"]] = day
