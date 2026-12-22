@@ -1,11 +1,11 @@
-name: Eskişehir Haber Botu
+name: Eskişehir Haber Postu
 on:
   schedule:
     - cron: '17 * * * *'
   workflow_dispatch:
     inputs:
       mode:
-        description: "demo: kurgusal video • haber: normal tarama • canli_test: güncel resmî örnek"
+        description: "demo: kurgusal metin • haber: normal tarama • canli_test: güncel resmî örnek"
         type: choice
         options:
           - demo
@@ -22,7 +22,6 @@ jobs:
   scan:
     name: Ücretsiz tarama ve özel taslak
     if: github.repository == 'pikselyum0-dotcom/Haber-Takip-Bot' && github.event.repository.visibility == 'public' && github.ref_name == github.event.repository.default_branch
-    # Standart Linux runner. Özel depoda çalışmaz; ücretli runner, API veya deneme yok.
     runs-on: ubuntu-24.04
     timeout-minutes: 9
     permissions:
@@ -31,6 +30,8 @@ jobs:
       MODE: ${{ github.event.inputs.mode || 'haber' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Kaynak ve fotoğraf güvenlik testleri
+        run: python3 -m unittest -v
       - name: Kaynakları tara
         if: env.MODE != 'demo'
         id: scan
@@ -42,29 +43,26 @@ jobs:
           if [[ "$MODE" == canli_test ]]; then flags+=(--live-test); fi
           python3 bot.py scan "${flags[@]}"
           if [[ "$HAS_TELEGRAM" != true ]]; then
-            echo 'Özel teslim kapalı: Telegram ayarları yok. Gerçek haber videosu oluşturulmadı.' >> "$GITHUB_STEP_SUMMARY"
+            echo 'Özel teslim kapalı: Telegram ayarları yok. Gerçek haber taslağı oluşturulmadı.' >> "$GITHUB_STEP_SUMMARY"
             if [[ "$MODE" == canli_test ]]; then exit 1; fi
           elif python3 -c 'import json; assert json.load(open("queue.json"))["events"]'; then
             echo 'render=true' >> "$GITHUB_OUTPUT"
           else
             echo 'Otomatik üretim için doğrulanmış güncel aday yok.' >> "$GITHUB_STEP_SUMMARY"
           fi
-      - name: Türkçe ses ve video araçlarını hazırla
+      - name: Post metnini ve hakları doğrulanan fotoğrafları hazırla
         if: env.MODE == 'demo' || steps.scan.outputs.render == 'true'
         run: |
           set -euo pipefail
-          command -v ffmpeg
-          command -v ffprobe
-          python3 -m venv "$RUNNER_TEMP/news-python"
-          "$RUNNER_TEMP/news-python/bin/pip" install --no-cache-dir --requirement requirements.txt
-          bash install_voice.sh "$RUNNER_TEMP/news-voice"
-      - name: Videoyu ve altyazıyı oluştur, dosyayı doğrula
-        if: env.MODE == 'demo' || steps.scan.outputs.render == 'true'
-        run: |
-          set -euo pipefail
-          command=render
-          if [[ "$MODE" == demo ]]; then command=demo; fi
-          "$RUNNER_TEMP/news-python/bin/python" bot.py "$command" --model "$RUNNER_TEMP/news-voice/tr_TR-antalia-medium.onnx"
+          if [[ "$MODE" == demo ]]; then
+            python3 bot.py demo
+          elif python3 -c 'import json; assert json.load(open("photo_manifest.json"))'; then
+            python3 -m venv "$RUNNER_TEMP/news-python"
+            "$RUNNER_TEMP/news-python/bin/pip" install --no-cache-dir --requirement requirements.txt
+            "$RUNNER_TEMP/news-python/bin/python" bot.py render
+          else
+            python3 bot.py render
+          fi
       - name: Üretim sayacını ve tekrar kaydını sakla
         if: env.MODE == 'haber' && steps.scan.outputs.render == 'true'
         run: |
