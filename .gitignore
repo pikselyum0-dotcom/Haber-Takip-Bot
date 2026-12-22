@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+output/
+queue.json
+*.onnx
+*.onnx.json
+.env

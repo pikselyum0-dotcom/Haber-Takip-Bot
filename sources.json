@@ -1,0 +1,6 @@
+[
+  {"name":"Eskişehir Büyükşehir Belediyesi", "url":"https://www.eskisehir.bel.tr/moduller/rss/rss_duyurular.php", "official":true},
+  {"name":"Eskişehir.net", "url":"https://www.eskisehir.net/rss", "official":false},
+  {"name":"Sonhaber", "url":"https://www.sonhaber.com.tr/rss", "official":false},
+  {"name":"Eskişehir’den Haberler", "url":"https://www.eskisehirdenhaberler.com/rss/yerel", "official":false}
+]
